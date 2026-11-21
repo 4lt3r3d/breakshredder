@@ -142,6 +142,9 @@ button, input { font: inherit; color: inherit; border-radius: 0; }
 
 /* --- break engine (milestone 3) ----------------------------------- */
 .engine { border-top: var(--rule) solid var(--ink); }
+.export { border-top: var(--rule) solid var(--ink); border-bottom: var(--rule) solid var(--ink); }
+.bar.end { justify-content: flex-end; border-top: 0; }
+.bar.end button { border-right: 0; border-left: 1px solid var(--ink); }
 .bar label { display: flex; align-items: center; gap: 8px; padding: 0 12px; border-right: 1px solid var(--ink);
              font-size: 11px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; }
 .bar input[type=number] { width: 86px; border: 0; background: transparent; font-size: 17px; font-weight: 700; letter-spacing: 0; padding: 6px 0; }
@@ -247,12 +250,6 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
     <button type="button" id="engRegen" disabled>Regenerate bar</button>
     <button type="button" id="engLock" disabled>Lock bar</button>
   </div>
-  <div class="bar">
-    <label>Export</label>
-    <button type="button" class="exp" data-mode="audio" title="The finished mix as a sound file, no picture">Audio only: WAV</button>
-    <button type="button" class="exp" data-mode="video" title="The same picture edit with no sound track">Video only: silent MP4</button>
-    <button type="button" class="exp on" data-mode="both" id="engRender" title="The picture edit with the finished mix">Audio + video: MP4</button>
-  </div>
   <div class="bar" id="instruments"><label>Samples</label></div>
   <div class="ops mix" id="mixer"></div>
   <div class="bar" id="soundBar"><label>Sound</label></div>
@@ -276,6 +273,17 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
     <button type="button" id="delBtn" disabled>Delete</button>
   </div>
   <div class="pads" id="pads"></div>
+</section>
+
+<section class="export">
+  <div class="bar end">
+    <button type="button" id="saveProg" disabled title="Save everything you have made (video, arrangement, every setting) to a file, to pick up later">Export progress</button>
+    <button type="button" id="loadProg" title="Open a saved progress file and carry on where you left off">Load progress</button>
+    <input type="file" id="progFile" accept=".json,application/json" hidden>
+    <button type="button" class="exp" data-mode="audio" disabled title="The finished mix as a sound file, no picture">Audio only: WAV</button>
+    <button type="button" class="exp" data-mode="video" disabled title="The same picture edit with no sound track">Video only: silent MP4</button>
+    <button type="button" class="exp on" data-mode="both" id="engRender" disabled title="The picture edit with the finished mix">Audio + video: MP4</button>
+  </div>
 </section>
 
 <script>
@@ -386,7 +394,7 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
 
     cur = { meta: meta, a: null, ov: {}, sel: -1, filter: "ALL", view: "source" };
     clips = {}; clipWait = {};
-    stopEngine(); eng.edl = null; eng.revCache = {};
+    stopEngine(); eng.edl = null; eng.revCache = {}; paintExport();
     $("engine").hidden = true;
     $("bank").hidden = true;
     trimIn = 0; trimOut = meta.duration; paintTrim();
@@ -508,7 +516,8 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
       trimIn = cur.a.trim_in; trimOut = cur.a.trim_out; paintTrim();
       clips = {}; clipWait = {}; eng.revCache = {};
       buildBank();
-      stopEngine(); $("engine").hidden = false; generate(false);
+      stopEngine(); $("engine").hidden = false;
+      if (pendingProgress && pendingProgress.video === id) { restoreProgress(); } else { generate(false); }
     }).catch(offline);
   }
   function pollAnalysis(id, seen) {
@@ -1282,7 +1291,7 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
                 ops: JSON.parse(JSON.stringify(eng.ops)), kit: kit, mute: eng.mute, mix: eng.mix, snd: eng.snd, bars: bars };
     applyRetrig();
     if (eng.sel >= bars.length) { eng.sel = -1; }
-    paintBars();
+    paintBars(); paintExport();
     loadKit().catch(function () {});                 // fetch the few slices the break uses, ahead of Play
   }
   function loadKit() {
@@ -1548,6 +1557,7 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
   INSTRUMENTS.forEach(function (pair) {
     if (pair[0] === "SUB") { var head = document.createElement("label"); head.textContent = "Instruments"; $("instruments").appendChild(head); }
     var b = document.createElement("button"); b.type = "button"; b.textContent = pair[1]; b.className = eng.mute[pair[0]] ? "" : "on";
+    b.dataset.v = pair[0];
     b.title = "Turn " + pair[1].toLowerCase() + " on or off (black = on)";
     b.addEventListener("click", function () {
       if (eng.mute[pair[0]]) { delete eng.mute[pair[0]]; } else { eng.mute[pair[0]] = true; }
@@ -1984,8 +1994,71 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
   }
   /* ---- export: audio only, silent video, or both. One job on the server, the same edit list for all three ---- */
   var EXPORT_NAMES = { audio: "Audio export", video: "Video export (silent)", both: "Audio + video export" };
-  function exportButtons(off) {
-    Array.prototype.forEach.call(document.querySelectorAll(".exp"), function (b) { b.disabled = off; });
+  var rendering = false;
+  function exportButtons(busy) { rendering = busy; paintExport(); }
+  function paintExport() {
+    Array.prototype.forEach.call(document.querySelectorAll(".exp"), function (b) { b.disabled = rendering || !eng.edl; });
+    $("saveProg").disabled = !eng.edl;
+  }
+
+  /* ---- progress files: everything needed to come back to the same place. The slice bank's tags and locks
+     are already kept by the server, and the analysis is cached, so the file holds the video and the edit list
+     (arrangement + mute / mix / snd / ops), plus the two engine settings the edit list does not carry. ---- */
+  var pendingProgress = null;
+  $("saveProg").addEventListener("click", function () {
+    if (!eng.edl || !cur || !cur.a) { return; }
+    readParams(); eng.edl.bpm = eng.bpm;
+    var file = { app: "breakshredder", kind: "progress", version: 1, saved: new Date().toISOString(),
+                 video: cur.meta.id, title: cur.meta.title, slices: cur.a.slices.length, form: eng.form, edl: eng.edl };
+    var name = "breakshredder-" + (cur.meta.title || cur.meta.id).replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").slice(0, 40).toLowerCase() +
+               "-" + new Date().toISOString().slice(0, 16).replace("T", "-").replace(":", "") + ".json";
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(file)], { type: "application/json" }));
+    a.download = name; a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+    log("Progress saved to your Downloads folder: " + name);
+  });
+  $("loadProg").addEventListener("click", function () { $("progFile").value = ""; $("progFile").click(); });
+  $("progFile").addEventListener("change", function () {
+    var f = this.files[0];
+    if (!f) { return; }
+    f.text().then(function (text) {
+      var p = JSON.parse(text);
+      if (!p || p.kind !== "progress" || !p.edl || !p.edl.bars) { throw new Error("bad"); }
+      return api("/api/cache").then(function (res) {
+        var meta = res.data.items.filter(function (m) { return m.id === p.video; })[0];
+        if (!meta) {
+          $("url").value = "https://www.youtube.com/watch?v=" + p.video;
+          log("This progress is for \"" + p.title + "\", which is not in your cache. Press Fetch, then Load progress again.", true);
+          return;
+        }
+        pendingProgress = p;
+        log("Loading progress for " + p.title + "...");
+        if (cur && cur.meta.id === p.video && cur.a) { stopEngine(); restoreProgress(); } else { openSource(meta, true); }
+      });
+    }).catch(function () { log("That file is not a Breakshredder progress file.", true); });
+  });
+  function restoreProgress() {
+    var p = pendingProgress, e = p.edl; pendingProgress = null;
+    eng.seed = e.seed >>> 0; eng.bpm = +e.bpm || 174; eng.nbars = e.bars.length; eng.form = p.form !== false;
+    if (e.intensity !== undefined) { eng.intensity = +e.intensity; }
+    Object.assign(eng.ops, e.ops || {});
+    eng.mute = e.mute || {};
+    Object.assign(eng.mix, e.mix || {});
+    Object.keys(e.snd || {}).forEach(function (v) { if (eng.snd[v]) { Object.assign(eng.snd[v], e.snd[v]); } });
+    $("engBpm").value = eng.bpm; $("engBars").value = eng.nbars; $("engSeed").value = eng.seed;
+    $("engForm").className = eng.form ? "on" : "";
+    Array.prototype.forEach.call($("instruments").querySelectorAll("button"), function (b) { b.className = eng.mute[b.dataset.v] ? "" : "on"; });
+    buildOps(); buildMixer(); paintSound(); applyMix(); applySnd();
+    if (p.slices !== cur.a.slices.length) {          // re-analyzed since: the saved bars point at slices that changed
+      log("The video was analyzed again since this was saved, so the arrangement was rebuilt from the saved seed. Settings are restored.", true);
+      generate(false); paintExport(); return;
+    }
+    e.mute = eng.mute; e.mix = eng.mix; e.snd = eng.snd; e.ops = JSON.parse(JSON.stringify(eng.ops));
+    eng.edl = e; eng.sel = -1;
+    applyRetrig(); paintBars(); paintExport();
+    loadKit().catch(function () {});
+    log("Progress loaded: " + p.title + (p.saved ? " (saved " + new Date(p.saved).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) + ")" : "") + ".");
   }
   function pollRender(id, seen, mode) {
     api("/api/render/job/" + id).then(function (res) {

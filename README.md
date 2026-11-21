@@ -16,7 +16,16 @@ Tools are looked for in `bin` first, then PATH, then the paths in `config.json`.
 
 1. Paste a link and press Fetch (or click a video in the Cache list).
 2. Optionally set In and Out, then press Analyze.
-3. In Break engine: Play to hear the arrangement, Render MP4 to export it.
+3. In Break engine: Play to hear the arrangement.
+4. The buttons at the bottom right of the page export it (WAV, silent MP4, or MP4 with sound).
+
+## Save your progress
+
+- **Export progress** (bottom right) saves everything you made to a `.json` file in your Downloads folder:
+  the video, the arrangement (including regenerated and locked bars), BPM, bars, seed, song form, every slider,
+  the mixer, the instrument switches and the sound panels.
+- **Load progress** opens that file and puts it all back. The video must still be in your Cache; if it is not,
+  its link is filled in for you: press Fetch, then Load progress again.
 
 ## Use your own sounds
 
