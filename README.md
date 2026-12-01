@@ -16,8 +16,10 @@ Tools are looked for in `bin` first, then PATH, then the paths in `config.json`.
 
 1. Paste a link and press Fetch (or click a video in the Cache list).
 2. Optionally set In and Out, then press Analyze.
-3. In Break engine: Play to hear the arrangement.
-4. The buttons at the bottom right of the page export it (WAV, silent MP4, or MP4 with sound).
+3. In Break engine: Play to hear the arrangement. **Preview** (Audio only / Video only / Audio + video) makes the
+   chopped version and plays it in the screen at the top, so you can see and hear it before saving.
+4. **Save** at the bottom right downloads it to your computer: Audio only (WAV), Video only (silent MP4) or
+   Audio + video (MP4). Saving right after a preview of the same thing is instant.
 
 ## Save your progress
 
