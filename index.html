@@ -56,9 +56,9 @@ button, input { font: inherit; color: inherit; border-radius: 0; }
 
 /* --- source ------------------------------------------------------ */
 .source { display: grid; grid-template-columns: 1fr 200px; border-bottom: var(--rule) solid var(--ink); height: 84px; }
-.source input { border: 0; background: transparent; font-size: 34px; font-weight: 600; font-stretch: 85%; padding: 0 16px; min-width: 0; }
-.source input::placeholder { color: var(--ink); opacity: .3; text-transform: uppercase; }
-.source input:focus { outline: none; }
+.source .drop { display: flex; align-items: center; font-size: 34px; font-weight: 600; font-stretch: 85%; padding: 0 16px; min-width: 0;
+                text-transform: uppercase; opacity: .3; overflow: hidden; white-space: nowrap; }
+.source.over .drop { opacity: 1; background: var(--hi); }
 .source button { border: 0; background: var(--ink); color: var(--ground); font-size: 40px; cursor: pointer; text-align: left; padding: 0 16px; }
 .source button:hover { background: var(--hi); color: var(--ink); }
 .source button:disabled { opacity: .3; cursor: default; background: var(--ink); color: var(--ground); }
@@ -194,10 +194,11 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
 
 <div class="mark" id="mark"><h1 id="markText">Breakshredder</h1></div>
 
-<form class="source" id="form" autocomplete="off">
-  <input id="url" type="text" placeholder="Paste YouTube link" spellcheck="false" aria-label="YouTube link">
-  <button class="big" id="go" type="submit">Fetch</button>
-</form>
+<div class="source" id="form">
+  <div class="drop" id="drop">Drop a video here</div>
+  <button class="big" id="go" type="button">Open</button>
+  <input type="file" id="srcFile" accept="video/*,audio/*" hidden>
+</div>
 
 <div class="status">
   <div class="meter">
@@ -229,16 +230,8 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
 
   <aside class="side">
     <div class="block">
-      <span class="small">Tools</span>
-      <div class="tools" id="tools"></div>
-    </div>
-    <div class="block">
       <span class="small">Log</span>
       <div class="log" id="log"></div>
-    </div>
-    <div class="block">
-      <span class="small">Cache</span>
-      <div class="cache" id="cache"></div>
     </div>
   </aside>
 </div>
@@ -357,57 +350,60 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
   }
   function offline() { log("Server not reachable. Is start.bat still running?", true); setStatus("Offline"); }
 
-  /* ---- tools ------------------------------------------------------- */
-  function loadStatus() {
-    api("/api/status").then(function (res) {
-      var box = $("tools"); box.textContent = "";
-      Object.keys(res.data.tools).forEach(function (name) {
-        var info = res.data.tools[name];
-        var s = document.createElement("span");
-        var label = name === "js-runtime" ? (info.name || "deno") : name;
-        s.textContent = info.found ? label : label + " missing";
-        if (!info.found) { s.className = "bad"; }
-        s.title = info.found ? (info.source + " - " + (info.version || info.path)) : "";
-        box.appendChild(s);
-      });
-      res.data.problems.forEach(function (text) { log(text, true); });
-      if (!res.data.problems.length) { log("All tools found."); }
-      if (res.data.stale && res.data.stale.length) {       // the server is still running files that have since changed
-        log("The server window is running an older version (" + res.data.stale.join(", ") + " changed). " +
-            "Close the black window and run start.bat again, or new features will be missing or silent.", true);
-        setStatus("Restart needed - see log");
-      }
-    }).catch(offline);
+  /* ---- source: a video file from the user's computer. Nothing is uploaded anywhere: the browser reads it
+     here, plays it from memory, and decodes its sound once (src.audio) for the slices, analysis and exports. ---- */
+  var src = null;                 // { file, url, audio (AudioBuffer of the whole sound track) }
+  var analyses = {};              // finished analyses this visit, by video id and IN/OUT
+  function fileId(f) {            // the same file always gets the same id: name, size and date, hashed
+    var text = f.name + "|" + f.size + "|" + f.lastModified, h = 2166136261;
+    for (var k = 0; k < text.length; k++) { h = Math.imul(h ^ text.charCodeAt(k), 16777619) >>> 0; }
+    return "f" + h.toString(36);
   }
-
-  /* ---- cache ------------------------------------------------------- */
-  function loadCache() {
-    api("/api/cache").then(function (res) {
-      var box = $("cache"); box.textContent = "";
-      if (!res.data.items.length) {
-        var none = document.createElement("div"); none.className = "none small";
-        none.textContent = "Empty"; box.appendChild(none); return;
-      }
-      res.data.items.forEach(function (meta) {
-        var b = document.createElement("button"); b.type = "button";
-        var t = document.createElement("span"); t.textContent = meta.title;
-        var d = document.createElement("span"); d.textContent = fmt(meta.duration).slice(0, 5);
-        b.appendChild(t); b.appendChild(d);
-        b.addEventListener("click", function () { openSource(meta, true); });
-        box.appendChild(b);
-      });
-    }).catch(function () {});
+  function openFile(f) {
+    if (!f) { return; }
+    if (!/^(video|audio)\//.test(f.type) && !/\.(mp4|m4v|mov|webm|mkv|mp3|wav|m4a|ogg|flac)$/i.test(f.name)) {
+      log("That is not a video or audio file.", true); return;
+    }
+    if (!actx) { actx = new (window.AudioContext || window.webkitAudioContext)(); }
+    $("go").disabled = true;
+    setStatus("Reading the file", (f.size / 1048576).toFixed(1) + " MB", 20);
+    log("Reading " + f.name + "...");
+    f.arrayBuffer().then(function (bytes) {
+      setStatus("Decoding the sound", "", 60);
+      return actx.decodeAudioData(bytes);
+    }).then(function (audio) {
+      $("go").disabled = false;
+      if (src) { URL.revokeObjectURL(src.url); }
+      src = { file: f, url: URL.createObjectURL(f), audio: audio };
+      $("drop").textContent = f.name;
+      openSource({ id: fileId(f), title: f.name.replace(/\.[^.]+$/, ""), duration: audio.duration, bytes: f.size });
+    }).catch(function () {
+      $("go").disabled = false;
+      setStatus("Could not open - see log");
+      log("This browser could not read the sound in " + f.name + ". Try an MP4 or WebM file.", true);
+    });
   }
+  $("go").addEventListener("click", function () { $("srcFile").value = ""; $("srcFile").click(); });
+  $("drop").addEventListener("click", function () { $("go").click(); });
+  $("srcFile").addEventListener("change", function () { openFile(this.files[0]); });
+  document.addEventListener("dragover", function (ev) { ev.preventDefault(); $("form").className = "source over"; });
+  document.addEventListener("dragleave", function (ev) { if (!ev.relatedTarget) { $("form").className = "source"; } });
+  document.addEventListener("drop", function (ev) {
+    ev.preventDefault(); $("form").className = "source";
+    var f = ev.dataTransfer.files[0];
+    if (!f) { return; }
+    if (/\.json$/i.test(f.name)) { loadProgressFile(f); } else { openFile(f); }
+  });
 
   /* ---- preview ----------------------------------------------------- */
-  function openSource(meta, fromCache) {
-    vid.src = "/media/" + meta.id + "/source.mp4";
+  function openSource(meta) {
+    vid.src = src.url;
     vid.load();
     $("empty").style.display = "none";
     $("title").textContent = meta.title;
     $("play").disabled = false;
-    setStatus(fromCache ? "Opened from cache" : "Done", (meta.bytes / 1048576).toFixed(1) + " MB");
-    log((fromCache ? "Opened from cache: " : "Ready: ") + meta.title);
+    setStatus("Ready", (meta.bytes / 1048576).toFixed(1) + " MB", 100);
+    log("Ready: " + meta.title + " (" + fmt(meta.duration).slice(0, 5) + ")");
 
     cur = { meta: meta, a: null, ov: {}, sel: -1, filter: "ALL", view: "source" };
     clips = {}; clipWait = {};
@@ -448,7 +444,6 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
     vid.currentTime = (ev.clientX - box.left) / box.width * vid.duration;
   });
   document.addEventListener("keydown", function (ev) {
-    if (document.activeElement === $("url")) { return; }
     if (document.activeElement && document.activeElement.tagName === "INPUT" && document.activeElement.type === "number") { return; }
     if (ev.code === "Space") { ev.preventDefault(); if (eng.edl) { toggleEngine(); } else { togglePlay(); } return; }
     if (ev.ctrlKey || ev.altKey || ev.metaKey) { return; }
@@ -464,42 +459,6 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
       var at = cur.list.indexOf(cur.sel), to = cur.list[at + (ev.code === "ArrowRight" ? 1 : -1)];
       if (at >= 0 && to !== undefined) { showSlice(to); audition(to); }
     }
-  });
-
-  /* ---- source: fetch + poll ---------------------------------------- */
-  var STAGES = { queued: "Queued", probe: "Asking YouTube", download: "Downloading", merge: "Joining", done: "Done" };
-  function poll(id) {
-    api("/api/job/" + id).then(function (res) {
-      var job = res.data;
-      for (; logCount < job.log.length; logCount++) {
-        var line = job.log[logCount];
-        log(line.msg, line.msg.indexOf("ERROR") === 0, line.t);
-      }
-      if (job.state === "running") {
-        var rate = job.speed ? job.speed + "  ETA " + job.eta : "";
-        setStatus((STAGES[job.stage] || job.stage) + " " + Math.floor(job.progress) + "%", rate, job.progress);
-        polling = setTimeout(function () { poll(id); }, 400);
-        return;
-      }
-      $("go").disabled = false;
-      if (job.state === "done") { openSource(job.meta, false); loadCache(); }
-      else { setStatus("Failed - see log"); }
-    }).catch(function () { $("go").disabled = false; offline(); });
-  }
-  $("form").addEventListener("submit", function (ev) {
-    ev.preventDefault();
-    var url = $("url").value.trim();
-    if (!url) { return; }
-    clearTimeout(polling);
-    $("go").disabled = true;
-    api("/api/ingest", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: url }) })
-      .then(function (res) {
-        if (!res.data.ok) { $("go").disabled = false; log(res.data.error, true); setStatus("Rejected - see log"); return; }
-        if (res.data.cached) { $("go").disabled = false; openSource(res.data.meta, true); return; }
-        logCount = 0;
-        setStatus("Queued");
-        poll(res.data.id);
-      }).catch(function () { $("go").disabled = false; offline(); });
   });
 
   /* ================= milestone 2: trim, analysis, slice bank ========= */
@@ -522,72 +481,396 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
     trimIn = 0; trimOut = cur.meta.duration; paintTrim();
   });
 
-  /* ---- analysis ----------------------------------------------------- */
-  function loadAnalysis() {
-    var id = cur.meta.id;
-    api("/api/analysis/" + id).then(function (res) {
-      if (!cur || cur.meta.id !== id) { return; }
-      if (!res.ok) { log("Not analyzed yet. Set IN/OUT if you want a section, then press Analyze."); return; }
-      cur.a = res.data.analysis;
-      cur.ov = res.data.overrides || {};
-      trimIn = cur.a.trim_in; trimOut = cur.a.trim_out; paintTrim();
-      clips = {}; clipWait = {}; eng.revCache = {};
-      buildBank();
-      stopEngine(); $("engine").hidden = false;
-      if (pendingProgress && pendingProgress.video === id) { restoreProgress(); } else { generate(false); }
-    }).catch(offline);
+  /* ---- analysis: the browser version of the old analyze.py. Works on a mono 22 050 Hz copy of the IN..OUT
+     section: spectrum every 512 samples, drums/tones split (median filters), hits, tempo, then one slice per hit,
+     tagged by simple rules. Pictures: brightness/motion and a strip of small grey frames from a hidden video.
+     Slice times are in seconds of the whole file, even with IN/OUT set. ---- */
+  var A_SR = 22050, N_FFT = 2048, HOP = 512, NB = N_FFT / 2 + 1, MIN_SLICE_FRAMES = 3, ENV_POINTS = 24;
+  var THUMB_FPS = 2, THUMB_W = 96, THUMB_H = 54, THUMB_COLS = 30, LUMA_FPS = 4;
+  var NOTE_LIST = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+  function yieldNow() { return new Promise(function (ok) { setTimeout(ok, 0); }); }
+
+  function fftReal(re, im) {                       // in place, length a power of two
+    var n = re.length, i, j, k, len;
+    for (i = 1, j = 0; i < n; i++) {
+      var bit = n >> 1;
+      for (; j & bit; bit >>= 1) { j ^= bit; }
+      j ^= bit;
+      if (i < j) { var t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+    }
+    for (len = 2; len <= n; len <<= 1) {
+      var ang = -2 * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang), half = len >> 1;
+      for (i = 0; i < n; i += len) {
+        var cr = 1, ci = 0;
+        for (k = 0; k < half; k++) {
+          var a = i + k, b = a + half;
+          var xr = re[b] * cr - im[b] * ci, xi = re[b] * ci + im[b] * cr;
+          re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi;
+          var nr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = nr;
+        }
+      }
+    }
   }
-  function pollAnalysis(id, seen) {
-    api("/api/analyze/job/" + id).then(function (res) {
-      var job = res.data;
-      for (; seen < job.log.length; seen++) {
-        log(job.log[seen].msg, job.log[seen].msg.indexOf("ERROR") === 0, job.log[seen].t);
+  function median(arr, n) {                        // median of the first n values (arr is scratch)
+    var lo = 0, hi = n - 1, m = n >> 1;
+    while (lo < hi) {
+      var piv = arr[m], i = lo, j = hi;
+      while (i <= j) {
+        while (arr[i] < piv) { i++; }
+        while (arr[j] > piv) { j--; }
+        if (i <= j) { var t = arr[i]; arr[i] = arr[j]; arr[j] = t; i++; j--; }
       }
-      if (job.state === "running") {
-        setStatus("Analyzing " + Math.floor(job.progress) + "%", "", job.progress);
-        setTimeout(function () { pollAnalysis(id, seen); }, 500);
-        return;
+      if (j < m) { lo = i; }
+      if (m < i) { hi = j; }
+    }
+    return arr[m];
+  }
+  function monoSection(t0, t1) {                   // resampled by the browser itself (proper filtering)
+    var len = Math.ceil((t1 - t0) * A_SR);
+    var off = new OfflineAudioContext(1, len, A_SR), node = off.createBufferSource();
+    node.buffer = src.audio; node.connect(off.destination); node.start(0, t0, t1 - t0);
+    return off.startRendering().then(function (b) { return b.getChannelData(0); });
+  }
+
+  function analyzeSound(y, progress) {
+    var nFrames = 1 + Math.floor(y.length / HOP), pad = N_FFT / 2;
+    var win = new Float32Array(N_FFT);
+    for (var k = 0; k < N_FFT; k++) { win[k] = 0.5 - 0.5 * Math.cos(2 * Math.PI * k / N_FFT); }
+    var BANDS = 256, PER = 4;                      // the drums/tones split works on 256 bands of 4 bins
+    var freqs = new Float32Array(NB);
+    for (k = 0; k < NB; k++) { freqs[k] = k * A_SR / N_FFT; }
+    var NMEL = 64, melOf = new Int16Array(NB);     // 64 log-spaced bands for the hit detector
+    for (k = 0; k < NB; k++) {
+      var f = Math.max(30, freqs[k]);
+      melOf[k] = Math.min(NMEL - 1, Math.floor(Math.log(f / 30) / Math.log(11025 / 30) * NMEL));
+    }
+    var pcOf = new Int8Array(NB);
+    for (k = 0; k < NB; k++) {
+      pcOf[k] = freqs[k] < 27 || freqs[k] > 5000 ? -1 : ((Math.round(12 * Math.log2(freqs[k] / 440)) + 9) % 12 + 12) % 12;
+    }
+    var band = new Float32Array(nFrames * BANDS), mel = new Float32Array(nFrames * NMEL);
+    var chromaBins = new Float32Array(nFrames * 12);
+    var eTot = new Float32Array(nFrames), eLow = new Float32Array(nFrames), eVoice = new Float32Array(nFrames);
+    var cent = new Float32Array(nFrames), flat = new Float32Array(nFrames);
+    var re = new Float32Array(N_FFT), im = new Float32Array(N_FFT);
+    var t = 0;
+    function step() {
+      var stop = Math.min(nFrames, t + 400);
+      for (; t < stop; t++) {
+        var base = t * HOP - pad;
+        for (k = 0; k < N_FFT; k++) {
+          var at = base + k;
+          if (at < 0) { at = -at; } else if (at >= y.length) { at = 2 * (y.length - 1) - at; }
+          re[k] = (at >= 0 && at < y.length ? y[at] : 0) * win[k]; im[k] = 0;
+        }
+        fftReal(re, im);
+        var tot = 0, low = 0, voice = 0, cw = 0, msum = 0, logsum = 0;
+        for (k = 0; k < NB; k++) {
+          var p2 = re[k] * re[k] + im[k] * im[k], m = Math.sqrt(p2);
+          tot += p2; msum += m; cw += freqs[k] * m;
+          if (freqs[k] < 150) { low += p2; }
+          if (freqs[k] >= 300 && freqs[k] <= 3400) { voice += p2; }
+          logsum += Math.log(Math.max(1e-10, p2));
+          band[t * BANDS + Math.min(BANDS - 1, Math.floor(k / PER))] += m;
+          mel[t * NMEL + melOf[k]] += p2;
+          if (pcOf[k] >= 0) { chromaBins[t * 12 + pcOf[k]] += p2; }
+        }
+        eTot[t] = tot + 1e-12; eLow[t] = low; eVoice[t] = voice;
+        cent[t] = cw / (msum + 1e-9);
+        flat[t] = Math.exp(logsum / NB) / (tot / NB + 1e-12);
       }
-      $("analyze").disabled = false;
-      if (job.state === "done") { setStatus("Analysis done"); if (cur && cur.meta.id === id) { loadAnalysis(); } }
-      else { setStatus("Analysis failed - see log"); }
-    }).catch(function () { $("analyze").disabled = false; offline(); });
+      progress(5 + 35 * t / nFrames, "");
+      return t < nFrames ? yieldNow().then(step) : null;
+    }
+    return Promise.resolve().then(step).then(function () {
+      progress(42, "Separating drums from tones...");
+      /* drums (P) are wide across frequency, tones (H) are long in time: median over time vs over frequency */
+      var KT = 31, KF = 9, scratch = new Float32Array(64), hT = new Float32Array(nFrames * BANDS);
+      var eP = new Float32Array(nFrames), eH = new Float32Array(nFrames), hMask = new Float32Array(nFrames * BANDS);
+      var b, i, j, n;
+      for (b = 0; b < BANDS; b++) {
+        for (i = 0; i < nFrames; i++) {
+          n = 0;
+          for (j = Math.max(0, i - (KT >> 1)); j <= Math.min(nFrames - 1, i + (KT >> 1)); j++) { scratch[n++] = band[j * BANDS + b]; }
+          hT[i * BANDS + b] = median(scratch, n);
+        }
+      }
+      for (i = 0; i < nFrames; i++) {
+        for (b = 0; b < BANDS; b++) {
+          n = 0;
+          for (j = Math.max(0, b - (KF >> 1)); j <= Math.min(BANDS - 1, b + (KF >> 1)); j++) { scratch[n++] = band[i * BANDS + j]; }
+          var pv = median(scratch, n), hv = hT[i * BANDS + b], s = band[i * BANDS + b];
+          var h2 = hv * hv, p2 = pv * pv, den = h2 + p2 || 1e-20;
+          eP[i] += s * s * p2 / den; eH[i] += s * s * h2 / den;
+          hMask[i * BANDS + b] = h2 / den;
+        }
+      }
+      progress(55, "Finding hits and tempo...");
+      /* hit strength: rise in loudness (dB) across 64 bands */
+      var top = 0;
+      for (i = 0; i < mel.length; i++) { if (mel[i] > top) { top = mel[i]; } }
+      var floorDb = 10 * Math.log10(Math.max(1e-10, top)) - 80;
+      var db = new Float32Array(mel.length);
+      for (i = 0; i < mel.length; i++) { db[i] = Math.max(floorDb, 10 * Math.log10(Math.max(1e-10, mel[i]))); }
+      var env = new Float32Array(nFrames);
+      for (i = 1; i < nFrames; i++) {
+        var sum = 0;
+        for (b = 0; b < NMEL; b++) { var d = db[i * NMEL + b] - db[(i - 1) * NMEL + b]; if (d > 0) { sum += d; } }
+        env[i] = sum / NMEL;
+      }
+      var envMax = 0, envMin = Infinity;
+      for (i = 0; i < nFrames; i++) { envMax = Math.max(envMax, env[i]); envMin = Math.min(envMin, env[i]); }
+      envMax = envMax || 1;
+      /* tempo: autocorrelation of the hit strength, leaning towards 120 BPM like librosa */
+      var fps = A_SR / HOP, bestBpm = 120, bestScore = -Infinity;
+      var maxLag = Math.min(nFrames - 1, Math.round(fps * 60 / 30)), minLag = Math.max(1, Math.round(fps * 60 / 300));
+      /* like librosa: autocorrelation in ~9 s windows, each scaled to its own loudest, then averaged */
+      var WL = 384, acc = new Float64Array(maxLag + 1), hann = new Float32Array(WL), seg = new Float32Array(WL);
+      for (i = 0; i < WL; i++) { hann[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / WL); }
+      for (var w0 = -WL / 2; w0 < nFrames - WL / 2; w0 += 32) {
+        for (i = 0; i < WL; i++) { var at = w0 + i; seg[i] = at >= 0 && at < nFrames ? env[at] * hann[i] : 0; }
+        var zero = 0;
+        for (i = 0; i < WL; i++) { zero += seg[i] * seg[i]; }
+        if (!zero) { continue; }
+        for (var lag = minLag; lag <= maxLag; lag++) {
+          var ac = 0;
+          for (i = lag; i < WL; i++) { ac += seg[i] * seg[i - lag]; }
+          acc[lag] += ac / zero;
+        }
+      }
+      for (lag = minLag; lag <= maxLag; lag++) {
+        var bpm = 60 * fps / lag, w = Math.exp(-0.5 * Math.pow(Math.log2(bpm / 120), 2));
+        if (acc[lag] * w > bestScore) { bestScore = acc[lag] * w; bestBpm = bpm; }
+      }
+      /* hits: peak picking with librosa's default windows, then each moved back to the quiet just before it */
+      var norm = new Float32Array(nFrames);
+      for (i = 0; i < nFrames; i++) { norm[i] = (env[i] - envMin) / ((envMax - envMin) || 1); }
+      var peaks = [], last = -Infinity;
+      for (i = 0; i < nFrames; i++) {
+        var mx = -Infinity, av = 0, cnt = 0;
+        for (j = Math.max(0, i - 1); j <= Math.min(nFrames - 1, i + 0); j++) { mx = Math.max(mx, norm[j]); }
+        for (j = Math.max(0, i - 4); j <= Math.min(nFrames - 1, i + 4); j++) { av += norm[j]; cnt++; }
+        if (norm[i] === mx && norm[i] >= av / cnt + 0.07 && i > last + 1) { peaks.push(i); last = i; }
+      }
+      var minima = [0];
+      for (i = 1; i < nFrames - 1; i++) { if (env[i] <= env[i - 1] && env[i] < env[i + 1]) { minima.push(i); } }
+      var starts = peaks.map(function (pk) {
+        var lo = 0, hi = minima.length - 1;
+        while (lo < hi) { var mid = (lo + hi + 1) >> 1; if (minima[mid] <= pk) { lo = mid; } else { hi = mid - 1; } }
+        return minima[lo];
+      });
+      /* chroma of the tones only */
+      var chroma = new Float32Array(nFrames * 12);
+      for (i = 0; i < nFrames; i++) {
+        var hm = 0;
+        for (b = 0; b < BANDS; b++) { hm += hMask[i * BANDS + b]; }
+        hm /= BANDS;
+        for (k = 0; k < 12; k++) { chroma[i * 12 + k] = chromaBins[i * 12 + k] * hm; }
+      }
+      return { n: nFrames, env: env, envMax: envMax, bpm: bestBpm, peaks: peaks, starts: starts,
+               eP: eP, eH: eH, eTot: eTot, eLow: eLow, eVoice: eVoice, cent: cent, flat: flat, chroma: chroma };
+    });
+  }
+
+  function classify(perc, centroid, low, voice, flatness, length) {
+    if (perc > 0.5) {
+      if (low > 0.35 && centroid < 1500) { return "KICK"; }
+      if (centroid > 4500) { return "HAT"; }
+      if (length > 0.7 && flatness > 0.2) { return "NOISE"; }
+      return "SNARE";
+    }
+    if (flatness > 0.25) { return "NOISE"; }
+    if (voice > 0.7 && centroid > 400 && centroid < 2800 && flatness < 0.1) { return "VOCAL"; }
+    return "TONAL";
+  }
+
+  /* picture: seek a hidden copy of the video, draw tiny grey frames */
+  function analyzePicture(t0, t1, progress) {
+    var v = document.createElement("video");
+    v.muted = true; v.preload = "auto"; v.src = src.url;
+    var span = t1 - t0, count = Math.ceil(span * THUMB_FPS), rows = Math.max(1, Math.ceil(count / THUMB_COLS));
+    var sheet = document.createElement("canvas"); sheet.width = THUMB_COLS * THUMB_W; sheet.height = rows * THUMB_H;
+    var sg = sheet.getContext("2d");
+    var small = document.createElement("canvas"); small.width = 32; small.height = 18;
+    var smg = small.getContext("2d", { willReadFrequently: true });
+    var luma = [], motion = [], cuts = [], prev = null;
+    var step = 1 / LUMA_FPS, times = [];
+    for (var x = t0; x < t1; x += step) { times.push(x); }
+    function grab(t) {
+      smg.drawImage(v, 0, 0, 32, 18);
+      var px = smg.getImageData(0, 0, 32, 18).data, g = new Float32Array(576), sum = 0, diff = 0;
+      for (var p = 0; p < 576; p++) { g[p] = (px[p * 4] * 0.299 + px[p * 4 + 1] * 0.587 + px[p * 4 + 2] * 0.114) / 255; sum += g[p]; }
+      if (prev) { for (p = 0; p < 576; p++) { diff += Math.abs(g[p] - prev[p]); } }
+      luma.push(sum / 576); motion.push(prev ? diff / 576 : 0);
+      if (prev && diff / 576 > 0.12) { cuts.push(Math.round(t * 1000) / 1000); }
+      prev = g;
+      var n = Math.round((t - t0) * THUMB_FPS * 1000) / 1000;
+      if (Math.abs(n - Math.round(n)) < 1e-6 && Math.round(n) < count) {      // every other frame makes a thumbnail
+        n = Math.round(n);
+        var vw = v.videoWidth || 16, vh = v.videoHeight || 9, sc = Math.min(THUMB_W / vw, THUMB_H / vh);
+        var dw = vw * sc, dh = vh * sc, dx = (n % THUMB_COLS) * THUMB_W, dy = Math.floor(n / THUMB_COLS) * THUMB_H;
+        sg.filter = "grayscale(1)";
+        sg.drawImage(v, dx + (THUMB_W - dw) / 2, dy + (THUMB_H - dh) / 2, dw, dh);
+      }
+      progress(65 + 25 * luma.length / times.length);
+    }
+    /* Fast way: play the hidden copy at 16x speed and take a picture each time it passes a sample time.
+       Browsers without frame callbacks fall back to jumping to each time (slower). */
+    function sweep() {
+      if (!v.requestVideoFrameCallback) { return seekAll(0); }
+      return new Promise(function (ok) {
+        var k = 0, finished = false;
+        function end() { if (finished) { return; } finished = true; v.pause(); while (k < times.length) { grab(times[k++]); } ok(); }
+        function onFrame(now, info) {
+          if (finished) { return; }
+          while (k < times.length && times[k] <= info.mediaTime + 0.02) { grab(times[k++]); }
+          if (k >= times.length || info.mediaTime >= t1) { end(); return; }
+          v.requestVideoFrameCallback(onFrame);
+        }
+        v.addEventListener("ended", end, { once: true });
+        v.currentTime = t0;
+        v.addEventListener("seeked", function () {
+          v.playbackRate = 16;
+          v.requestVideoFrameCallback(onFrame);
+          v.play().catch(function () { finished = true; seekAll(k).then(ok); });
+        }, { once: true });
+      });
+    }
+    function seekAll(k) {
+      if (k >= times.length) { return Promise.resolve(); }
+      return new Promise(function (ok) {
+        v.addEventListener("seeked", ok, { once: true }); v.currentTime = Math.min(times[k], v.duration - 0.01);
+      }).then(function () { grab(times[k]); return seekAll(k + 1); });
+    }
+    return new Promise(function (ok, fail) {
+      v.addEventListener("loadeddata", ok, { once: true });
+      v.addEventListener("error", fail, { once: true });
+    }).then(function () {
+      if (!v.videoWidth) { return null; }                 // a sound file: no picture
+      return sweep();
+    }).then(function () {
+      if (!luma.length) { return { luma: null, motion: null, cuts: [], thumbs: null }; }
+      return { luma: luma, motion: motion, cuts: cuts,
+               thumbs: { fps: THUMB_FPS, w: THUMB_W, h: THUMB_H, cols: THUMB_COLS, rows: rows, count: count, gray: true,
+                         url: sheet.toDataURL("image/jpeg", 0.6) } };
+    }, function () { return { luma: null, motion: null, cuts: [], thumbs: null }; })
+      .then(function (r) { v.removeAttribute("src"); v.load(); return r; });
+  }
+
+  function runAnalysis(t0, t1, progress) {
+    progress(2, "Preparing the sound...");
+    return monoSection(t0, t1).then(function (y) {
+      if (y.length < A_SR) { throw new Error("Not enough sound to analyze."); }
+      var peak = 0;
+      for (var i = 0; i < y.length; i++) { var v = Math.abs(y[i]); if (v > peak) { peak = v; } }
+      peak = peak || 1;
+      return analyzeSound(y, progress).then(function (f) {
+        return analyzePicture(t0, t1, progress).then(function (pic) {
+          progress(92, "Tagging slices...");
+          var ft = function (fr) { return t0 + fr * HOP / A_SR; };
+          var r4 = function (x, d) { var m = Math.pow(10, d); return Math.round(x * m) / m; };
+          var onsets = [];
+          for (var k = 0; k < Math.min(f.peaks.length, f.starts.length); k++) {
+            var f0 = f.starts[k], f1 = Math.min(f.n, f0 + 6), ep = 0, eh = 0;
+            for (var j = f0; j < f1; j++) { ep += f.eP[j]; eh += f.eH[j]; }
+            onsets.push({ t: r4(ft(f0), 4), strength: r4(f.env[Math.min(f.peaks[k], f.n - 1)] / f.envMax, 3),
+                          cls: ep / (ep + eh + 1e-12) > 0.5 ? "percussive" : "harmonic" });
+          }
+          var bounds = [0], sorted = Array.from(new Set(f.starts)).sort(function (a, b) { return a - b; });
+          sorted.forEach(function (fr) { if (fr - bounds[bounds.length - 1] >= MIN_SLICE_FRAMES) { bounds.push(fr); } });
+          if (f.n - bounds[bounds.length - 1] < MIN_SLICE_FRAMES && bounds.length > 1) { bounds.pop(); }
+          bounds.push(f.n);
+          var slices = [], counts = {};
+          for (i = 0; i < bounds.length - 1; i++) {
+            var b0 = bounds[i], b1 = bounds[i + 1], a1 = Math.min(b1, b0 + 6);
+            var s0 = b0 * HOP, s1 = Math.min(y.length, b1 * HOP);
+            if (s1 <= s0) { continue; }
+            var start = ft(b0), end = Math.min(t1, ft(b1));
+            var p = 0, h = 0, cw = 0, wt = 0, lo = 0, tot = 0, voice = 0, totAll = 0, fl = 0, chroma = new Float32Array(12);
+            for (j = b0; j < a1; j++) { p += f.eP[j]; h += f.eH[j]; cw += f.cent[j] * f.eTot[j]; wt += f.eTot[j]; lo += f.eLow[j]; tot += f.eTot[j]; }
+            for (j = b0; j < b1 && j < f.n; j++) {
+              voice += f.eVoice[j]; totAll += f.eTot[j]; fl += f.flat[j];
+              for (k = 0; k < 12; k++) { chroma[k] += f.chroma[j * 12 + k]; }
+            }
+            var pr = p / (p + h + 1e-12), centroid = cw / (wt || 1);
+            var tag = classify(pr, centroid, lo / (tot || 1), voice / (totAll || 1), fl / Math.max(1, Math.min(b1, f.n) - b0), end - start);
+            counts[tag] = (counts[tag] || 0) + 1;
+            var envl = [], sq = 0, size = (s1 - s0) / ENV_POINTS;
+            for (k = 0; k < ENV_POINTS; k++) {
+              var mx = 0;
+              for (j = Math.floor(s0 + k * size); j < Math.floor(s0 + (k + 1) * size); j++) { var a = Math.abs(y[j]); if (a > mx) { mx = a; } }
+              envl.push(Math.min(255, Math.round(255 * mx / peak)));
+            }
+            for (j = s0; j < s1; j++) { sq += y[j] * y[j]; }
+            var best = 0;
+            for (k = 1; k < 12; k++) { if (chroma[k] > chroma[best]) { best = k; } }
+            var item = { i: slices.length, start: r4(start, 4), end: r4(end, 4), rms: r4(Math.sqrt(sq / (s1 - s0)) / peak, 4),
+                         centroid: r4(centroid, 1), note: NOTE_LIST[best], perc: r4(pr, 3), tag: tag, env: envl };
+            if (pic.luma) {
+              var v0 = Math.min(pic.luma.length - 1, Math.floor((start - t0) * LUMA_FPS));
+              var v1 = Math.max(v0 + 1, Math.min(pic.luma.length, Math.ceil((end - t0) * LUMA_FPS))), ls = 0, ms = 0;
+              for (j = v0; j < v1; j++) { ls += pic.luma[j]; ms += pic.motion[j]; }
+              item.luma = r4(ls / (v1 - v0), 3); item.motion = r4(ms / (v1 - v0), 4);
+            }
+            slices.push(item);
+          }
+          return { version: 1, made: new Date().toISOString(), trim_in: r4(t0, 3), trim_out: r4(t1, 3), sr: A_SR,
+                   bpm: r4(f.bpm, 2), onsets: onsets, slices: slices, counts: counts,
+                   scene_cuts: pic.cuts, keyframes: [], thumbs: pic.thumbs };
+        });
+      });
+    });
+  }
+
+  function loadAnalysis() {
+    var key = cur.meta.id + "|" + trimIn.toFixed(3) + "|" + trimOut.toFixed(3), hit = analyses[key];
+    if (!hit) { log("Not analyzed yet. Set IN/OUT if you want a section, then press Analyze."); return; }
+    cur.a = hit.a; cur.a.key = key;
+    cur.ov = hit.ov || (hit.ov = {});
+    clips = {}; clipWait = {}; eng.revCache = {};
+    buildBank();
+    stopEngine(); $("engine").hidden = false;
+    if (pendingProgress && pendingProgress.video === cur.meta.id) { restoreProgress(); } else { generate(false); }
   }
   $("analyze").addEventListener("click", function () {
     if (!cur) { return; }
-    var id = cur.meta.id;
+    var id = cur.meta.id, t0 = trimIn, t1 = trimOut;
+    if (t1 - t0 < 1) { log("The section between IN and OUT is shorter than one second.", true); return; }
+    var key = id + "|" + t0.toFixed(3) + "|" + t1.toFixed(3);
+    if (analyses[key]) {
+      log("Already analyzed with these IN/OUT points. Move IN or OUT to analyze a different section.");
+      if (!cur.a || cur.a.key !== key) { loadAnalysis(); }
+      return;
+    }
     $("analyze").disabled = true;
-    api("/api/analyze", { method: "POST", headers: { "Content-Type": "application/json" },
-                          body: JSON.stringify({ id: id, trim_in: trimIn, trim_out: trimOut }) })
-      .then(function (res) {
-        if (!res.data.ok) { $("analyze").disabled = false; log(res.data.error, true); return; }
-        if (res.data.cached) {     // nothing to redo, and nothing to reload
-          $("analyze").disabled = false;
-          log("Already analyzed with these IN/OUT points. Move IN or OUT to analyze a different section.");
-          if (!cur.a) { loadAnalysis(); }
-          return;
-        }
-        setStatus("Analyzing 0%");
-        pollAnalysis(id, 0);
-      }).catch(function () { $("analyze").disabled = false; offline(); });
+    var said = {};
+    runAnalysis(t0, t1, function (pct, msg) {
+      setStatus("Analyzing " + Math.floor(pct) + "%", "", pct);
+      if (msg && !said[msg]) { said[msg] = true; log(msg); }
+    }).then(function (a) {
+      $("analyze").disabled = false;
+      analyses[key] = { a: a, ov: {} };
+      setStatus("Analysis done", "", 100);
+      log(a.slices.length + " slices, " + a.bpm.toFixed(1) + " BPM, " + a.scene_cuts.length + " scene cuts");
+      if (cur && cur.meta.id === id) { trimIn = t0; trimOut = t1; loadAnalysis(); }
+    }).catch(function (err) {
+      $("analyze").disabled = false;
+      setStatus("Analysis failed - see log");
+      if (window.console) { console.error(err); }
+      log((err && err.message) || "Analysis failed.", true);
+    });
   });
 
-  /* ---- slice audio ---------------------------------------------------
-     Each slice is fetched from the server as its own tiny WAV the first time
-     it is needed, then kept. The page never holds the whole song in memory. */
+  /* ---- slice audio: cut straight out of the decoded sound track, the first time a slice is needed ---- */
   function loadClip(i) {
     if (clips[i]) { return Promise.resolve(clips[i]); }
-    if (clipWait[i]) { return clipWait[i]; }
-    if (!actx) { actx = new (window.AudioContext || window.webkitAudioContext)(); }
-    var id = cur.meta.id, made = cur.a.made;
-    clipWait[i] = fetch("/media/" + id + "/slice/" + i + ".wav?v=" + encodeURIComponent(made))
-      .then(function (r) { if (!r.ok) { throw new Error(); } return r.arrayBuffer(); })
-      .then(function (bytes) { return actx.decodeAudioData(bytes); })
-      .then(function (buf) {
-        if (cur && cur.meta.id === id && cur.a && cur.a.made === made) { clips[i] = buf; delete clipWait[i]; }
-        return buf;
-      }, function (err) { delete clipWait[i]; throw err; });
-    return clipWait[i];
+    var s = cur.a.slices[i], whole = src.audio, rate = whole.sampleRate;
+    var first = Math.max(0, Math.min(whole.length - 1, Math.round(s.start * rate)));
+    var count = Math.max(1, Math.min(whole.length - first, Math.round((s.end - s.start) * rate)));
+    var buf = actx.createBuffer(whole.numberOfChannels, count, rate);
+    for (var c = 0; c < whole.numberOfChannels; c++) { buf.copyToChannel(whole.getChannelData(c).subarray(first, first + count), c); }
+    clips[i] = buf;
+    return Promise.resolve(buf);
   }
 
   /* ---- slice helpers ------------------------------------------------- */
@@ -603,11 +886,7 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
   function num4(i) { var t = String(i); while (t.length < 4) { t = "0" + t; } return t; }
   function saveSoon() {
     clearTimeout(saveTimer);
-    var id = cur.meta.id, body = JSON.stringify({ overrides: cur.ov });
-    saveTimer = setTimeout(function () {
-      fetch("/api/slices/" + id, { method: "POST", headers: { "Content-Type": "application/json" }, body: body })
-        .catch(function () { log("Could not save slice changes.", true); });
-    }, 400);
+    if (cur && cur.a) { analyses[cur.a.key].ov = cur.ov; }     // kept for this visit; Export progress saves it for good
   }
 
   /* ---- build the bank ------------------------------------------------ */
@@ -734,7 +1013,7 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
     cur.sel = -1; cur.filter = "ALL"; cur.page = 0;
     $("bankInfo").textContent = a.slices.length + " slices  /  " + a.bpm.toFixed(1) + " BPM  /  " +
       a.scene_cuts.length + " scene cuts  /  " + fmt(a.trim_in) + " to " + fmt(a.trim_out);
-    $("pads").style.setProperty("--sprite", a.thumbs ? "url(/media/" + id + "/thumbs.jpg?v=" + encodeURIComponent(a.made) + ")" : "none");
+    $("pads").style.setProperty("--sprite", a.thumbs ? "url(" + a.thumbs.url + ")" : "none");
     renderPads(); paintFilters(); paintDetail();
     $("bank").hidden = false;
   }
@@ -2006,7 +2285,7 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
   function showSourceVideo() {
     if (!cur || cur.view === "source") { return; }
     cur.view = "source";
-    vid.src = "/media/" + cur.meta.id + "/source.mp4"; vid.load();
+    vid.src = src.url; vid.load();
     $("title").textContent = cur.meta.title;
   }
   /* ---- export: audio only, silent video, or both. One job on the server, the same edit list for all three ---- */
@@ -2026,7 +2305,8 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
     if (!eng.edl || !cur || !cur.a) { return; }
     readParams(); eng.edl.bpm = eng.bpm;
     var file = { app: "breakshredder", kind: "progress", version: 1, saved: new Date().toISOString(),
-                 video: cur.meta.id, title: cur.meta.title, slices: cur.a.slices.length, form: eng.form, edl: eng.edl };
+                 video: cur.meta.id, title: cur.meta.title, slices: cur.a.slices.length, form: eng.form, edl: eng.edl,
+                 trim: [cur.a.trim_in, cur.a.trim_out], overrides: cur.ov };
     var name = "breakshredder-" + (cur.meta.title || cur.meta.id).replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").slice(0, 40).toLowerCase() +
                "-" + new Date().toISOString().slice(0, 16).replace("T", "-").replace(":", "") + ".json";
     var a = document.createElement("a");
@@ -2036,27 +2316,27 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
     log("Progress saved to your Downloads folder: " + name);
   });
   $("loadProg").addEventListener("click", function () { $("progFile").value = ""; $("progFile").click(); });
-  $("progFile").addEventListener("change", function () {
-    var f = this.files[0];
-    if (!f) { return; }
+  $("progFile").addEventListener("change", function () { if (this.files[0]) { loadProgressFile(this.files[0]); } });
+  function loadProgressFile(f) {
     f.text().then(function (text) {
       var p = JSON.parse(text);
       if (!p || p.kind !== "progress" || !p.edl || !p.edl.bars) { throw new Error("bad"); }
-      return api("/api/cache").then(function (res) {
-        var meta = res.data.items.filter(function (m) { return m.id === p.video; })[0];
-        if (!meta) {
-          $("url").value = "https://www.youtube.com/watch?v=" + p.video;
-          log("This progress is for \"" + p.title + "\", which is not in your cache. Press Fetch, then Load progress again.", true);
-          return;
-        }
-        pendingProgress = p;
-        log("Loading progress for " + p.title + "...");
-        if (cur && cur.meta.id === p.video && cur.a) { stopEngine(); restoreProgress(); } else { openSource(meta, true); }
-      });
+      if (!cur || cur.meta.id !== p.video) {
+        log("This progress is for \"" + p.title + "\". Open that video file first (drop it here), then load the progress again.", true);
+        return;
+      }
+      pendingProgress = p;
+      log("Loading progress for " + p.title + "...");
+      var t = p.trim || [trimIn, trimOut];
+      if (cur.a && cur.a.trim_in === t[0] && cur.a.trim_out === t[1]) { stopEngine(); restoreProgress(); return; }
+      trimIn = t[0]; trimOut = t[1]; paintTrim();
+      var key = cur.meta.id + "|" + trimIn.toFixed(3) + "|" + trimOut.toFixed(3);
+      if (analyses[key]) { loadAnalysis(); } else { log("Analyzing first (same IN/OUT as when it was saved)..."); $("analyze").click(); }
     }).catch(function () { log("That file is not a Breakshredder progress file.", true); });
-  });
+  }
   function restoreProgress() {
     var p = pendingProgress, e = p.edl; pendingProgress = null;
+    if (p.overrides) { cur.ov = p.overrides; analyses[cur.a.key].ov = cur.ov; renderPads(); paintDetail(); }
     eng.seed = e.seed >>> 0; eng.bpm = +e.bpm || 174; eng.nbars = e.bars.length; eng.form = p.form !== false;
     if (e.intensity !== undefined) { eng.intensity = +e.intensity; }
     Object.assign(eng.ops, e.ops || {});
@@ -2160,8 +2440,8 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
   buildMixer();
   buildSound();
   loadKitList();
-  loadStatus();
-  loadCache();
+
+
 })();
 </script>
 </body>
