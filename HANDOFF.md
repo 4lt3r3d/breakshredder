@@ -2,7 +2,17 @@
 
 Read this first, then `BUILD_PROMPT.md` (the original full spec). Where the two disagree, this file wins: it records decisions the user made during the build.
 
-## START HERE (state on 2026-11-17, end of the session that built stages 1 to 4)
+## NOW BROWSER-ONLY (2026-12-01) - read this before anything below
+The user wants it to work like their other projects: a GitHub repo that anyone opens at a GitHub Pages link with nothing to install. So the page no longer uses the Python server at all.
+- **Source:** the user drops (or opens) a video file. No YouTube links (browsers cannot fetch YouTube). `src = { file, url (blob), audio }`: the whole sound track is decoded once with `decodeAudioData`. The old rule "never load the whole song into the page" is replaced by this; slices are cut from `src.audio` in `loadClip`.
+- **Analysis:** a JS port of `analyze.py` inside index.html (`runAnalysis`: STFT, median-filter drums/tones split, onset strength, librosa-style peak picking + backtrack, tempo, same `classify` rules; picture data from a hidden video played at 16x). Same analysis object as before; `keyframes` is always empty. Detected BPM is display only and differs a little from librosa. Analyses and slice edits live in memory (`analyses`) for the visit; Export progress keeps them (the file now also holds `trim` and `overrides`).
+- **Export:** `renderSound` plays the live-preview scheduling into an `OfflineAudioContext` (so Save == Play, including the compressor); WAV is written in JS. MP4 = `renderPicture`: the old render.py picture rules (clean cuts, kit cuts, source_offset, MAX_SLICE_VIDEO), frames from a hidden video, WebCodecs H.264 (+ AAC or Opus), muxed by mp4-muxer 5.1.3 from jsdelivr (needs internet the first time). 1280x720 at 30 fps.
+- **Drum kit:** plain files in `drumnbasskit/`, listed in `drumnbasskit/index.json`. After adding or replacing samples run `kit_list.bat` (it rewrites index.json), then push.
+- **Progress files:** drop a progress .json and the matching video in either order.
+- `app.py`, `render.py`, `analyze.py`, `start.bat`, `install.bat`, `tests/` are the OLD local version. The page does not call them. "Every sound exists twice" now means: the live preview and the export are the same code, so there is only one copy to change. render.py is no longer kept in step.
+- Test locally with any static server: `python -m http.server 8000` in this folder, then open http://localhost:8000.
+
+## START HERE (OLD, before browser-only) (state on 2026-11-17, end of the session that built stages 1 to 4)
 - All four stages of the user's plan are BUILT: mixer; sound panels with note options and effects on every source-made instrument; an added drum kit playing the user's own samples; three export types. Details are under "CURRENT PLAN".
 - What the user has actually judged by ear is very little (see "The stale-server trap"): the acid ("weak" -> made bigger and crushed -> "good for now I guess, we'll change later") and the first synthesized drums ("horrible" -> replaced by their samples). Everything else is technically checked but unheard. Expect listening feedback; take it one item at a time.
 - WHAT THE USER WANTS NEXT: to keep ADDING instruments and SWAPPING instruments out. `INSTRUMENTS.md` is the guide for exactly that: where every instrument is defined in both files, recipes (swap a slice, change a default sound, add a control, add a new instrument, change the drums, swap one out), how to test with `tests/check_sound.py`, and the mistakes already made. Read it before changing any instrument.
