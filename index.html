@@ -1828,7 +1828,7 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
       eng.inp[v] = actx.createGain(); eng.post[v] = actx.createGain();
       eng.inp[v].connect(eng.post[v]); eng.post[v].connect(b[v]);
     });
-    if (actx.audioWorklet) {                       // the bits + rate effect runs as a small audio worklet, loaded from this page
+    if (actx.audioWorklet && !(window.OfflineAudioContext && actx instanceof OfflineAudioContext)) {   // the bits + rate effect runs as a small audio worklet, loaded from this page
       actx.audioWorklet.addModule(URL.createObjectURL(new Blob([CRUSH_CODE], { type: "application/javascript" })))
         .then(function () { eng.crushReady = true; applySnd(); },
               function () { log("Bits and Rate cannot be previewed in this browser. Exports still have them.", true); });
@@ -2357,54 +2357,258 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
     loadKit().catch(function () {});
     log("Progress loaded: " + p.title + (p.saved ? " (saved " + new Date(p.saved).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) + ")" : "") + ".");
   }
-  /* Preview and Save both make the file on the server (it lands in the renders folder). Preview then plays it in the
-     screen at the top; Save hands it to the browser as a download. The newest file of each kind is remembered with the
-     edit list it was made from, so Save right after a Preview of the same thing downloads at once instead of rendering again. */
+  /* ---- export, made in the browser. The SOUND is the live preview played into an offline audio context
+     (same scheduling, same mixer and effects, just faster than real time), so a saved file sounds exactly like Play.
+     The PICTURE follows the edit with clean cuts, the same rules as the old render.py: every non-hat slice cuts to its
+     footage (and the added kick/snare when "Cut picture" is on), repeats, reverse and speed changes move through it.
+     Frames are taken from a hidden copy of the video and encoded to MP4 with WebCodecs. Nothing leaves the computer. ---- */
+  var EXPORT_SR = 44100, FPS = 30, OUT_W = 1280, OUT_H = 720, MAX_SLICE_VIDEO = 2.0;
+  function exportLength() {
+    var beats = 0;
+    eng.edl.bars.forEach(function (b) { beats += b.beats; });
+    return beats * 60 / eng.bpm;
+  }
+  function renderSound(progress) {
+    var total = exportLength();
+    if (total > 600) { return Promise.reject(new Error("The arrangement is longer than ten minutes. Use fewer bars.")); }
+    progress(2, "Working out the sound...");
+    return loadKit().then(function () {
+      var keep = { actx: actx, bus: eng.bus, master: eng.master, inp: eng.inp, post: eng.post, fx: eng.fx,
+                   crushReady: eng.crushReady, live: eng.live, ir: eng.ir };
+      var off = new OfflineAudioContext(2, Math.ceil(total * EXPORT_SR), EXPORT_SR);
+      function restore() {
+        actx = keep.actx; eng.bus = keep.bus; eng.master = keep.master; eng.inp = keep.inp; eng.post = keep.post;
+        eng.fx = keep.fx; eng.crushReady = keep.crushReady; eng.live = keep.live; eng.ir = keep.ir;
+      }
+      var ready = off.audioWorklet
+        ? off.audioWorklet.addModule(URL.createObjectURL(new Blob([CRUSH_CODE], { type: "application/javascript" }))).then(function () { return true; }, function () { return false; })
+        : Promise.resolve(false);
+      return ready.then(function (crush) {
+        actx = off; eng.bus = null; eng.inp = {}; eng.post = {}; eng.fx = {}; eng.crushReady = crush; eng.live = []; eng.ir = null;
+        try {
+          buildBus();
+          var spb = 60 / eng.bpm, at = 0;
+          eng.edl.bars.forEach(function (bar) {
+            bar.events.forEach(function (e) { scheduleEvent(e, at, spb); });
+            (bar.synth || []).forEach(function (e) { playNote(e, at, spb); });
+            (bar.drums || []).forEach(function (d) { scheduleDrum(d, at, spb); });
+            at += bar.beats * spb;
+          });
+        } catch (err) { restore(); throw err; }
+        restore();
+        progress(10, "Mixing " + total.toFixed(1) + " s of sound...");
+        return off.startRendering();
+      });
+    });
+  }
+  function wavBlob(buf) {
+    var n = buf.length, ch = 2, data = new DataView(new ArrayBuffer(44 + n * ch * 2));
+    function str(at, s) { for (var k = 0; k < s.length; k++) { data.setUint8(at + k, s.charCodeAt(k)); } }
+    str(0, "RIFF"); data.setUint32(4, 36 + n * ch * 2, true); str(8, "WAVE"); str(12, "fmt ");
+    data.setUint32(16, 16, true); data.setUint16(20, 1, true); data.setUint16(22, ch, true);
+    data.setUint32(24, buf.sampleRate, true); data.setUint32(28, buf.sampleRate * ch * 2, true);
+    data.setUint16(32, ch * 2, true); data.setUint16(34, 16, true); str(36, "data"); data.setUint32(40, n * ch * 2, true);
+    var L = buf.getChannelData(0), R = buf.getChannelData(buf.numberOfChannels > 1 ? 1 : 0), at = 44;
+    for (var i = 0; i < n; i++) {
+      data.setInt16(at, Math.max(-1, Math.min(1, L[i])) * 32767, true); at += 2;
+      data.setInt16(at, Math.max(-1, Math.min(1, R[i])) * 32767, true); at += 2;
+    }
+    return new Blob([data.buffer], { type: "audio/wav" });
+  }
+
+  /* which slice is on screen, and from where in it, for every frame */
+  function pictureCuts(total) {
+    var spb = 60 / eng.bpm, pic = [], beat = 0, slices = cur.a.slices;
+    var kitCuts = !eng.mute.DRUMS && sound("DRUMS").cut >= 1, kit = [];
+    eng.edl.bars.forEach(function (bar) {
+      bar.events.forEach(function (e) {
+        if (eng.mute[e.role] || e.role === "HAT") { return; }
+        pic.push({ when: (beat + e.t) * spb, dur: e.d * spb, s: e.s, op: e.op || "HIT", rate: e.rate || 1, rate2: e.rate2 || 0, rev: !!e.rev });
+      });
+      (bar.drums || []).forEach(function (d) {
+        if (kitCuts && (d.drum === "K" || d.drum === "S") && d.s !== undefined && d.s >= 0 && d.s < slices.length) {
+          kit.push({ when: (beat + d.t) * spb, s: d.s, op: "HIT", rate: 1, rate2: 0, rev: false, kit: true });
+        }
+      });
+      beat += bar.beats;
+    });
+    pic.sort(function (a, b) { return a.when - b.when; });
+    if (kit.length) {
+      var times = pic.map(function (e) { return e.when; });
+      kit.forEach(function (d) {
+        var later = times.filter(function (w) { return w > d.when; });
+        d.dur = Math.max(1 / FPS, (later.length ? later[0] : total) - d.when);
+        pic.push(d);
+      });
+      pic.sort(function (a, b) { return (a.when - b.when) || ((b.kit ? 1 : 0) - (a.kit ? 1 : 0)); });
+    }
+    return pic;
+  }
+  function sourceOffset(local, dur, rate, rate2) {               // same sum as source_offset in render.py
+    if (rate2 && Math.abs(rate2 - rate) > 1e-9) { var k = rate2 / rate; return rate * dur / Math.log(k) * (Math.pow(k, local / dur) - 1); }
+    return local * rate;
+  }
+  function frameTimes(total) {                                   // source time (seconds) per output frame, or -1 for black
+    var pic = pictureCuts(total), slices = cur.a.slices, n = Math.ceil(total * FPS), out = new Float64Array(n), c = -1;
+    for (var f = 0; f < n; f++) {
+      var t = (f + 0.5) / FPS;
+      while (c + 1 < pic.length && pic[c + 1].when <= t) { c++; }
+      if (c < 0) { out[f] = -1; continue; }
+      var e = pic[c], s = slices[e.s], local = Math.min(Math.max(0, t - e.when), e.dur);
+      var count = Math.max(1, Math.floor(Math.min(MAX_SLICE_VIDEO, Math.max(1 / FPS, s.end - s.start)) * FPS));
+      var offset = e.op === "STRETCH" ? (local / e.dur) * (count / FPS) * 0.6 : sourceOffset(local, e.dur, e.rate, e.rate2);
+      var k = Math.min(count - 1, Math.floor(offset * FPS));
+      if (e.rev) { k = count - 1 - k; }
+      out[f] = s.start + (k + 0.5) / FPS;
+    }
+    return out;
+  }
+  var muxerWait = null;
+  function needMuxer() {                                         // the small MP4 file writer, loaded the first time it is needed
+    if (window.Mp4Muxer) { return Promise.resolve(); }
+    return muxerWait || (muxerWait = new Promise(function (ok, fail) {
+      var s = document.createElement("script");
+      s.src = "https://cdn.jsdelivr.net/npm/mp4-muxer@5.1.3/build/mp4-muxer.min.js";
+      s.onload = ok; s.onerror = function () { muxerWait = null; fail(new Error("Could not load the MP4 writer. Check the internet connection.")); };
+      document.head.appendChild(s);
+    }));
+  }
+  function pickCodecs(withSound) {
+    var videos = ["avc1.640028", "avc1.4d0028", "avc1.42001f"];
+    var vcfg = function (codec) { return { codec: codec, width: OUT_W, height: OUT_H, bitrate: 8e6, framerate: FPS }; };
+    var tryVideo = function (k) {
+      if (k >= videos.length) { return Promise.reject(new Error("This browser cannot make MP4 video. Try a recent Chrome or Edge.")); }
+      return VideoEncoder.isConfigSupported(vcfg(videos[k])).then(function (r) { return r.supported ? vcfg(videos[k]) : tryVideo(k + 1); });
+    };
+    return tryVideo(0).then(function (v) {
+      if (!withSound) { return { video: v }; }
+      var aac = { codec: "mp4a.40.2", sampleRate: EXPORT_SR, numberOfChannels: 2, bitrate: 320000 };
+      var opus = { codec: "opus", sampleRate: 48000, numberOfChannels: 2, bitrate: 256000 };
+      return AudioEncoder.isConfigSupported(aac).then(function (r) { return r.supported ? aac : opus; }, function () { return opus; })
+        .then(function (a) { return { video: v, audio: a }; });
+    });
+  }
+  function resampleTo(buf, rate) {
+    if (buf.sampleRate === rate) { return Promise.resolve(buf); }
+    var off = new OfflineAudioContext(2, Math.ceil(buf.duration * rate), rate), node = off.createBufferSource();
+    node.buffer = buf; node.connect(off.destination); node.start();
+    return off.startRendering();
+  }
+  function renderPicture(sound, progress) {
+    if (!window.VideoEncoder) { return Promise.reject(new Error("This browser cannot make MP4 video. Try a recent Chrome or Edge.")); }
+    var total = exportLength(), times = frameTimes(total);
+    return Promise.all([needMuxer(), pickCodecs(!!sound)]).then(function (got) {
+      var codecs = got[1], M = window.Mp4Muxer;
+      var muxer = new M.Muxer({ target: new M.ArrayBufferTarget(), fastStart: "in-memory",
+        video: { codec: "avc", width: OUT_W, height: OUT_H, frameRate: FPS },
+        audio: sound ? { codec: codecs.audio.codec === "opus" ? "opus" : "aac", sampleRate: codecs.audio.sampleRate, numberOfChannels: 2 } : undefined });
+      var failed = null;
+      var venc = new VideoEncoder({ output: function (chunk, meta) { muxer.addVideoChunk(chunk, meta); }, error: function (e) { failed = e; } });
+      venc.configure(codecs.video);
+      var v = document.createElement("video"); v.muted = true; v.preload = "auto"; v.src = src.url;
+      var canvas = document.createElement("canvas"); canvas.width = OUT_W; canvas.height = OUT_H;
+      var g = canvas.getContext("2d");
+      var shown = null;
+      function paint() {
+        g.fillStyle = "#000"; g.fillRect(0, 0, OUT_W, OUT_H);
+        if (!v.videoWidth) { return; }
+        var sc = Math.min(OUT_W / v.videoWidth, OUT_H / v.videoHeight), w = v.videoWidth * sc, h = v.videoHeight * sc;
+        g.drawImage(v, (OUT_W - w) / 2, (OUT_H - h) / 2, w, h);
+      }
+      function seek(t) {
+        if (shown === t) { return Promise.resolve(false); }
+        shown = t;
+        return new Promise(function (ok) {
+          v.addEventListener("seeked", function () { ok(true); }, { once: true });
+          v.currentTime = Math.min(t, v.duration - 0.001);
+        });
+      }
+      var f = 0;
+      function frame() {
+        if (failed) { throw failed; }
+        if (f >= times.length) { return null; }
+        var t = times[f];
+        var step = t < 0 ? Promise.resolve((shown = null, g.fillStyle = "#000", g.fillRect(0, 0, OUT_W, OUT_H), false))
+                         : seek(t).then(function (moved) { if (moved) { paint(); } });
+        return step.then(function () {
+          var vf = new VideoFrame(canvas, { timestamp: Math.round(f * 1e6 / FPS), duration: Math.round(1e6 / FPS) });
+          venc.encode(vf, { keyFrame: f % (FPS * 2) === 0 }); vf.close();
+          f++;
+          if (f % 15 === 0) { progress(40 + 55 * f / times.length, "Drawing frame " + f + " / " + times.length); }
+          var wait = venc.encodeQueueSize > 8 ? new Promise(function (ok) { setTimeout(ok, 5); }) : null;
+          return wait ? wait.then(frame) : frame();
+        });
+      }
+      return new Promise(function (ok, fail) {
+        v.addEventListener("loadeddata", ok, { once: true });
+        v.addEventListener("error", function () { fail(new Error("The browser could not read the video picture.")); }, { once: true });
+      }).then(frame).then(function () { return venc.flush(); }).then(function () {
+        if (!sound) { return null; }
+        progress(96, "Adding the sound...");
+        return resampleTo(sound, codecs.audio.sampleRate).then(function (buf) {
+          var aenc = new AudioEncoder({ output: function (chunk, meta) { muxer.addAudioChunk(chunk, meta); }, error: function (e) { failed = e; } });
+          aenc.configure(codecs.audio);
+          var L = buf.getChannelData(0), R = buf.getChannelData(1), block = 4096;
+          for (var at = 0; at < buf.length; at += block) {
+            var n = Math.min(block, buf.length - at), planar = new Float32Array(n * 2);
+            planar.set(L.subarray(at, at + n), 0); planar.set(R.subarray(at, at + n), n);
+            var ad = new AudioData({ format: "f32-planar", sampleRate: buf.sampleRate, numberOfFrames: n, numberOfChannels: 2,
+                                     timestamp: Math.round(at * 1e6 / buf.sampleRate), data: planar });
+            aenc.encode(ad); ad.close();
+          }
+          return aenc.flush();
+        });
+      }).then(function () {
+        if (failed) { throw failed; }
+        muxer.finalize();
+        v.removeAttribute("src"); v.load();
+        return new Blob([muxer.target.buffer], { type: "video/mp4" });
+      });
+    });
+  }
+
+  /* Preview and Save both make the file here in the browser. Preview plays it in the screen at the top; Save hands it
+     to the browser as a download. The newest file of each kind is remembered with the edit list it was made from,
+     so Save right after a Preview of the same thing downloads at once instead of making it again. */
   var lastRender = {};
-  function pollRender(id, seen, mode, key, then) {
-    api("/api/render/job/" + id).then(function (res) {
-      var job = res.data;
-      for (; seen < job.log.length - (job.state === "running" ? 1 : 0); seen++) {
-        log(job.log[seen].msg, job.log[seen].msg.indexOf("ERROR") === 0, job.log[seen].t);
-      }
-      if (job.state === "running") {
-        var last = job.log.length ? job.log[job.log.length - 1].msg : "";
-        setStatus(EXPORT_NAMES[mode] + " " + Math.floor(job.progress) + "%", last, job.progress);
-        setTimeout(function () { pollRender(id, seen, mode, key, then); }, 400);
-        return;
-      }
-      exportButtons(false);
-      if (job.state !== "done") { setStatus(EXPORT_NAMES[mode] + " failed - see log"); return; }
-      var r = job.result, file = mode === "audio" ? r.wav : r.mp4;
-      setStatus(EXPORT_NAMES[mode] + " done", r.seconds + " s" + (r.drift_ms === null ? "" : "  /  drift " + r.drift_ms + " ms"));
-      lastRender[mode] = { key: key, file: file, video: id };
-      then(file);
-    }).catch(function () { exportButtons(false); offline(); });
+  function fileName(mode) {
+    var slug = (cur.meta.title || "export").replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").slice(0, 40).toLowerCase();
+    return "breakshredder-" + slug + "-seed" + eng.seed + (mode === "audio" ? ".wav" : mode === "video" ? "-silent.mp4" : ".mp4");
   }
   function makeFile(mode, then) {
     if (!eng.edl || !cur) { return; }
     readParams(); eng.edl.bpm = eng.bpm;
     var id = cur.meta.id, key = JSON.stringify(eng.edl), had = lastRender[mode];
     stopEngine();
-    if (had && had.video === id && had.key === key) { then(had.file); return; }
+    if (had && had.video === id && had.key === key) { then(had); return; }
     exportButtons(true);
-    api("/api/render", { method: "POST", headers: { "Content-Type": "application/json" },
-                         body: JSON.stringify({ edl: eng.edl, mode: mode }) })
-      .then(function (res) {
-        if (!res.data.ok) { exportButtons(false); log(res.data.error, true); return; }
-        log(EXPORT_NAMES[mode] + " started.");
-        setStatus(EXPORT_NAMES[mode] + " 0%");
-        pollRender(id, 0, mode, key, then);
-      }).catch(function () { exportButtons(false); offline(); });
+    var started = performance.now();
+    var progress = function (pct, msg) { setStatus(EXPORT_NAMES[mode] + " " + Math.floor(pct) + "%", msg || "", pct); };
+    log(EXPORT_NAMES[mode] + " started.");
+    var job = mode === "video" ? renderPicture(null, progress)
+      : renderSound(progress).then(function (buf) { return mode === "audio" ? wavBlob(buf) : renderPicture(buf, progress); });
+    job.then(function (blob) {
+      exportButtons(false);
+      if (had && had.url) { URL.revokeObjectURL(had.url); }
+      var made = { key: key, video: id, url: URL.createObjectURL(blob), name: fileName(mode) };
+      lastRender[mode] = made;
+      setStatus(EXPORT_NAMES[mode] + " done", ((performance.now() - started) / 1000).toFixed(1) + " s to make", 100);
+      then(made);
+    }).catch(function (err) {
+      exportButtons(false);
+      if (window.console) { console.error(err); }
+      setStatus(EXPORT_NAMES[mode] + " failed - see log");
+      log((err && err.message) || "The export failed.", true);
+    });
   }
   Array.prototype.forEach.call(document.querySelectorAll(".prv"), function (button) {
     button.addEventListener("click", function () {
       var mode = button.dataset.mode, id = cur && cur.meta.id;
-      makeFile(mode, function (file) {
+      makeFile(mode, function (made) {
         if (!cur || cur.meta.id !== id) { return; }
         stopEngine();
         cur.view = "render";
-        vid.src = "/renders/" + encodeURIComponent(file); vid.load(); vid.muted = false;
+        vid.src = made.url; vid.load(); vid.muted = false;
         $("title").textContent = "PREVIEW  /  " + (mode === "audio" ? "sound only" : mode === "video" ? "picture only, silent" : "picture + sound") +
           "  /  not saved yet: use Save at the bottom right";
         window.scrollTo(0, 0);
@@ -2414,11 +2618,11 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
   });
   Array.prototype.forEach.call(document.querySelectorAll(".exp"), function (button) {
     button.addEventListener("click", function () {
-      makeFile(button.dataset.mode, function (file) {
+      makeFile(button.dataset.mode, function (made) {
         var a = document.createElement("a");
-        a.href = "/renders/" + encodeURIComponent(file); a.download = file;
+        a.href = made.url; a.download = made.name;
         document.body.appendChild(a); a.click(); a.remove();
-        log("Saved to your computer (Downloads folder): " + file);
+        log("Saved to your computer (Downloads folder): " + made.name);
       });
     });
   });
