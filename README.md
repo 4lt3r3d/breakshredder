@@ -7,7 +7,8 @@ Runs entirely in your browser: nothing to install, and your video never leaves y
 
 ## Use
 
-1. Drop a video file on the page (or press **Open**). MP4 and WebM work best.
+1. Paste a link or drop a video file on the page (or press **Open** to choose one). MP4 and WebM work best.
+   Direct links to a video file load straight in. For YouTube, TikTok and other video sites, a pop-up offers to fetch it.
 2. Optionally set In and Out, then press **Analyze**.
 3. In Break engine: **Play** to hear the arrangement. **Preview** (Audio only / Video only / Audio + video) makes the
    chopped version and plays it in the screen at the top, so you can see and hear it before saving.
@@ -39,6 +40,13 @@ Files are found by name and number, counting from 1 with no gaps:
 - **Add a sound:** save it as the next number (for example `kick 31.wav` if there are 30 kicks). Its slider in the Drums panel goes up to the new number.
 - **Replace a sound:** overwrite a file with your own under the same name.
 - Then double-click `kit_list.bat` (it updates `drumnbasskit\index.json`, the list the page reads) and push to GitHub.
+
+## Links from video sites (the downloader)
+
+Browsers never let a page download from YouTube and similar sites directly. The page can use a **cobalt** instance
+(https://github.com/imputnet/cobalt) to fetch the video and open it without leaving the page. Put the instance's
+address in `DOWNLOADER` near the top of the script in `index.html` (it must allow requests from this site).
+With no instance set, the pop-up copies the link and sends you to cobalt.tools; save the video there and drop it here.
 
 ## Run your own copy
 

@@ -56,9 +56,24 @@ button, input { font: inherit; color: inherit; border-radius: 0; }
 
 /* --- source ------------------------------------------------------ */
 .source { display: grid; grid-template-columns: 1fr 200px; border-bottom: var(--rule) solid var(--ink); height: 84px; }
-.source .drop { display: flex; align-items: center; font-size: 34px; font-weight: 600; font-stretch: 85%; padding: 0 16px; min-width: 0;
-                text-transform: uppercase; opacity: .3; overflow: hidden; white-space: nowrap; }
-.source.over .drop { opacity: 1; background: var(--hi); }
+.source input { border: 0; background: transparent; color: var(--ink); font: inherit; font-size: 34px; font-weight: 600; font-stretch: 85%; padding: 0 16px; min-width: 0; }
+.source input::placeholder { color: var(--ink); opacity: .3; text-transform: uppercase; }
+.source input:focus { outline: none; }
+.source.over input { background: var(--hi); }
+.heist { position: fixed; inset: 0; background: rgba(0, 0, 0, .6); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 50; }
+.heist[hidden] { display: none; }
+.heist .box { background: var(--ground); color: var(--ink); border: var(--rule) solid var(--ink); width: 100%; max-width: 620px; }
+.heist p { margin: 0; padding: 20px 16px; font-size: 22px; font-weight: 600; line-height: 1.25; }
+.heist p b { font-weight: 700; text-transform: uppercase; }
+.heist .btns { display: flex; border-top: var(--rule) solid var(--ink); }
+.heist .btns button { flex: 1; border: 0; background: var(--ground); color: var(--ink); font: inherit; font-size: 26px; font-weight: 700;
+                      font-stretch: 75%; text-transform: uppercase; padding: 14px 12px; cursor: pointer; }
+.heist .btns button + button { border-left: var(--rule) solid var(--ink); }
+.heist .btns button:first-child { background: var(--ink); color: var(--ground); }
+.heist .btns button:hover { background: var(--hi); color: var(--ink); }
+.heist .msg { padding: 20px 16px 10px; font-family: Consolas, monospace; font-size: 16px; min-height: 1.4em; }
+.heist .track { margin: 0 16px 20px; height: 22px; border: var(--rule) solid var(--ink); }
+.heist .track div { height: 100%; width: 0; background: var(--hi); }
 .source button { border: 0; background: var(--ink); color: var(--ground); font-size: 40px; cursor: pointer; text-align: left; padding: 0 16px; }
 .source button:hover { background: var(--hi); color: var(--ink); }
 .source button:disabled { opacity: .3; cursor: default; background: var(--ink); color: var(--ground); }
@@ -195,9 +210,22 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
 <div class="mark" id="mark"><h1 id="markText">Breakshredder</h1></div>
 
 <div class="source" id="form">
-  <div class="drop" id="drop">Drop a video here</div>
-  <button class="big" id="go" type="button">Open</button>
+  <input id="url" type="text" placeholder="Paste URL or drop video here" spellcheck="false" aria-label="Video link" autocomplete="off">
+  <button class="big" id="go" type="button" title="Load the pasted link, or choose a video file">Open</button>
   <input type="file" id="srcFile" accept="video/*,audio/*" hidden>
+</div>
+
+<div class="heist" id="heist" hidden role="dialog" aria-modal="true">
+  <div class="box">
+    <div id="heistAsk">
+      <p id="heistText"></p>
+      <div class="btns"><button type="button" id="heistYes">Hell yes! Lez go!</button><button type="button" id="heistNo">Nah, I'm good</button></div>
+    </div>
+    <div id="heistRun" hidden>
+      <div class="msg" id="heistMsg"></div>
+      <div class="track"><div id="heistFill"></div></div>
+    </div>
+  </div>
 </div>
 
 <div class="status">
@@ -369,7 +397,7 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
       $("go").disabled = false;
       if (src) { URL.revokeObjectURL(src.url); }
       src = { file: f, url: URL.createObjectURL(f), audio: audio };
-      $("drop").textContent = f.name;
+      $("url").value = ""; $("url").placeholder = f.name;
       openSource({ id: fileId(f), title: f.name.replace(/\.[^.]+$/, ""), duration: audio.duration, bytes: f.size });
     }).catch(function () {
       $("go").disabled = false;
@@ -377,8 +405,131 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
       log("This browser could not read the sound in " + f.name + ". Try an MP4 or WebM file.", true);
     });
   }
-  $("go").addEventListener("click", function () { $("srcFile").value = ""; $("srcFile").click(); });
-  $("drop").addEventListener("click", function () { $("go").click(); });
+  /* ---- links. A direct link to a video file loads straight in (when that site lets other pages read it).
+     Video SITES (YouTube etc.) never allow that, so they go through a downloader service: DOWNLOADER is the address
+     of a cobalt instance (github.com/imputnet/cobalt) that accepts requests from this page. The page asks it for the
+     file, downloads it itself and opens it, so the user never leaves. With no DOWNLOADER, or when it fails, the
+     user is sent to cobalt.tools with the link on their clipboard and drops the file here afterwards. ---- */
+  var DOWNLOADER = "";
+  try { DOWNLOADER = localStorage.getItem("breakshredder-downloader") || DOWNLOADER; } catch (e) {}   // lets one browser try an instance
+  var SITES = { "youtube.com": "YouTube", "youtu.be": "YouTube", "tiktok.com": "TikTok", "instagram.com": "Instagram",
+                "twitter.com": "X", "x.com": "X", "vimeo.com": "Vimeo", "reddit.com": "Reddit", "facebook.com": "Facebook",
+                "fb.watch": "Facebook", "twitch.tv": "Twitch", "soundcloud.com": "SoundCloud", "dailymotion.com": "Dailymotion",
+                "bilibili.com": "Bilibili", "bsky.app": "Bluesky", "tumblr.com": "Tumblr", "pinterest.com": "Pinterest",
+                "snapchat.com": "Snapchat", "streamable.com": "Streamable", "loom.com": "Loom", "ok.ru": "OK", "vk.com": "VK" };
+  var HEIST = ["Connecting to host...", "Locating video stream...", "Initiating extraction...", "Host has detected unusual activity...",
+               "Pretending to be a legitimate user...", "They're checking the logs...", "Shit. Download faster...",
+               "Establishing an alibi...", "Destroying evidence...", "Download complete. We were never here."];
+  var heistUrl = null, heistMode = "ask";
+  function siteName(host) {
+    host = host.replace(/^www\.|^m\./, "");
+    for (var k in SITES) { if (host === k || host.slice(-k.length - 1) === "." + k) { return SITES[k]; } }
+    return null;
+  }
+  function fetchWithProgress(url, options, onPart) {
+    return fetch(url, options).then(function (r) {
+      if (!r.ok) { throw new Error("HTTP " + r.status); }
+      var type = (r.headers.get("content-type") || "").split(";")[0];
+      var total = +r.headers.get("content-length") || 0, got = 0, parts = [];
+      if (!r.body || !r.body.getReader) { return r.blob().then(function (b) { return { blob: b, type: type, r: r }; }); }
+      var reader = r.body.getReader();
+      function pump() {
+        return reader.read().then(function (x) {
+          if (x.done) { return { blob: new Blob(parts, { type: type }), type: type, r: r }; }
+          parts.push(x.value); got += x.value.length; onPart(total ? got / total : -1, got);
+          return pump();
+        });
+      }
+      return pump();
+    });
+  }
+  function nameFrom(r, url, fallback) {
+    var cd = r && r.headers.get("content-disposition"), m = cd && /filename\*?=(?:UTF-8'')?"?([^";]+)/i.exec(cd);
+    if (m) { try { return decodeURIComponent(m[1]); } catch (e) { return m[1]; } }
+    var last = "";
+    try { last = decodeURIComponent(url.split("?")[0].split("/").pop() || ""); } catch (e) {}
+    return /\.\w{2,4}$/.test(last) ? last : fallback;
+  }
+  function goUrl(text) {
+    var u;
+    try { u = new URL(/^https?:\/\//i.test(text) ? text : "https://" + text); } catch (e) { log("That does not look like a link.", true); return; }
+    var site = siteName(u.hostname);
+    if (site) { showHeist(u.href, site); return; }
+    setStatus("Fetching the link", "", 5);
+    log("Fetching " + u.href + "...");
+    fetchWithProgress(u.href, {}, function (f, got) { setStatus("Fetching the link", (got / 1048576).toFixed(1) + " MB", f > 0 ? f * 100 : 50); })
+      .then(function (x) {
+        if (!/^(video|audio)\//.test(x.type)) { throw new Error("not a video"); }
+        openFile(new File([x.blob], nameFrom(x.r, u.href, "video.mp4"), { type: x.type, lastModified: 0 }));
+      })
+      .catch(function () { setStatus("Idle"); showHeist(u.href, u.hostname.replace(/^www\./, "")); });
+  }
+  function showHeist(url, site) {
+    heistUrl = url; heistMode = "ask";
+    $("heistText").textContent = "";
+    $("heistText").append("Some sites like ", Object.assign(document.createElement("b"), { textContent: site }),
+      " are lame and do not allow direct links but we have our ways... would you like to continue by downloading the video?");
+    $("heistYes").textContent = "Hell yes! Lez go!"; $("heistNo").textContent = "Nah, I'm good";
+    $("heistAsk").hidden = false; $("heistRun").hidden = true; $("heist").hidden = false;
+    $("heistYes").focus();
+  }
+  function closeHeist() { $("heist").hidden = true; heistMode = "ask"; }
+  function handOff(why) {                        // the user has to fetch it themselves
+    heistMode = "handoff";
+    $("heistText").textContent = why + " The link is on your clipboard: paste it on cobalt.tools, save the video, then drop it here.";
+    $("heistYes").textContent = "Open downloader"; $("heistNo").textContent = "Close";
+    $("heistAsk").hidden = false; $("heistRun").hidden = true;
+    if (navigator.clipboard) { navigator.clipboard.writeText(heistUrl).catch(function () {}); }
+  }
+  function runHeist() {
+    if (!DOWNLOADER) { handOff("Our getaway driver is off duty today."); return; }
+    $("heistAsk").hidden = true; $("heistRun").hidden = false;
+    var step = 0, real = 0, done = false, bar = 0, timer = null;
+    $("heistMsg").textContent = HEIST[0]; $("heistFill").style.width = "0%";
+    function next() {                             // a new line every 500-800 ms; the last one waits for the real download
+      if (done) { return; }
+      if (step < HEIST.length - 2) { step++; $("heistMsg").textContent = HEIST[step]; }
+      bar = Math.max(bar, Math.min(90, Math.max((step + 1) / (HEIST.length - 1) * 90, real * 95)));
+      $("heistFill").style.width = bar + "%";
+      timer = setTimeout(next, 500 + Math.random() * 300);
+    }
+    timer = setTimeout(next, 500 + Math.random() * 300);
+    fetch(DOWNLOADER, { method: "POST", headers: { "Accept": "application/json", "Content-Type": "application/json" },
+                        body: JSON.stringify({ url: heistUrl, videoQuality: "max" }) })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        var link = j.url || (j.picker && j.picker.filter(function (p) { return p.type === "video"; }).concat(j.picker)[0].url);
+        if (!link || j.status === "error") { throw new Error((j.error && j.error.code) || "no file"); }
+        return fetchWithProgress(link, {}, function (f) { real = f > 0 ? f : real; }).then(function (x) {
+          return new File([x.blob], j.filename || nameFrom(x.r, link, "video.mp4"), { type: x.type || "video/mp4", lastModified: 0 });
+        });
+      })
+      .then(function (file) {
+        done = true; clearTimeout(timer);
+        (function finish() {                      // play any lines not shown yet, quickly, then the last one
+          if (step < HEIST.length - 2) {
+            step++; $("heistMsg").textContent = HEIST[step];
+            $("heistFill").style.width = Math.max(bar, (step + 1) / (HEIST.length - 1) * 95) + "%";
+            setTimeout(finish, 350); return;
+          }
+          $("heistMsg").textContent = HEIST[HEIST.length - 1]; $("heistFill").style.width = "100%";
+          setTimeout(function () { closeHeist(); $("url").value = ""; openFile(file); }, 1000);
+        })();
+      })
+      .catch(function () { done = true; clearTimeout(timer); handOff("They saw us coming."); });
+  }
+  $("heistYes").addEventListener("click", function () {
+    if (heistMode === "handoff") { window.open("https://cobalt.tools/", "_blank", "noopener"); closeHeist(); return; }
+    runHeist();
+  });
+  $("heistNo").addEventListener("click", closeHeist);
+  document.addEventListener("keydown", function (ev) { if (ev.code === "Escape" && !$("heist").hidden && !$("heistAsk").hidden) { closeHeist(); } });
+  $("url").addEventListener("keydown", function (ev) { if (ev.key === "Enter" && this.value.trim()) { goUrl(this.value.trim()); } });
+  $("url").addEventListener("paste", function () { var box = this; setTimeout(function () { if (box.value.trim()) { goUrl(box.value.trim()); } }, 0); });
+  $("go").addEventListener("click", function () {
+    if ($("url").value.trim()) { goUrl($("url").value.trim()); return; }
+    $("srcFile").value = ""; $("srcFile").click();
+  });
   $("srcFile").addEventListener("change", function () { openFile(this.files[0]); });
   document.addEventListener("dragover", function (ev) { ev.preventDefault(); $("form").className = "source over"; });
   document.addEventListener("dragleave", function (ev) { if (!ev.relatedTarget) { $("form").className = "source"; } });
@@ -445,6 +596,7 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
     vid.currentTime = (ev.clientX - box.left) / box.width * vid.duration;
   });
   document.addEventListener("keydown", function (ev) {
+    if (document.activeElement === $("url") || !$("heist").hidden) { return; }
     if (document.activeElement && document.activeElement.tagName === "INPUT" && document.activeElement.type === "number") { return; }
     if (ev.code === "Space") { ev.preventDefault(); if (eng.edl) { toggleEngine(); } else { togglePlay(); } return; }
     if (ev.ctrlKey || ev.altKey || ev.metaKey) { return; }
