@@ -1,0 +1,41 @@
+{
+ "files": {
+  "K": [
+   "kicks",
+   "kick"
+  ],
+  "S": [
+   "snares & claps",
+   "snare"
+  ],
+  "L": [
+   "snares & claps",
+   "clap"
+  ],
+  "C": [
+   "hi hats",
+   "hat"
+  ],
+  "O": [
+   "hi hats",
+   "open hat"
+  ],
+  "P": [
+   "percs",
+   "perc"
+  ],
+  "Q": [
+   "percs",
+   "perc"
+  ]
+ },
+ "counts": {
+  "K": 30,
+  "S": 30,
+  "L": 5,
+  "C": 17,
+  "O": 6,
+  "P": 42,
+  "Q": 42
+ }
+}

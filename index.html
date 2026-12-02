@@ -343,12 +343,6 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
     $("rate").textContent = rate || "";
     $("fill").style.width = (pct || 0) + "%";
   }
-  function api(path, options) {
-    return fetch(path, options).then(function (r) {
-      return r.json().then(function (data) { return { ok: r.ok, data: data }; });
-    });
-  }
-  function offline() { log("Server not reachable. Is start.bat still running?", true); setStatus("Offline"); }
 
   /* ---- source: a video file from the user's computer. Nothing is uploaded anywhere: the browser reads it
      here, plays it from memory, and decodes its sound once (src.audio) for the slices, analysis and exports. ---- */
@@ -412,6 +406,13 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
     $("bank").hidden = true;
     trimIn = 0; trimOut = meta.duration; paintTrim();
     ["setIn", "setOut", "clearTrim", "analyze"].forEach(function (id) { $(id).disabled = false; });
+    if (pendingProgress && pendingProgress.video === meta.id) {      // a progress file was dropped first: analyze the same section
+      var t = pendingProgress.trim || [0, meta.duration];
+      trimIn = t[0]; trimOut = t[1]; paintTrim();
+      log("Putting back your saved progress: analyzing first...");
+      $("analyze").click(); return;
+    }
+    if (pendingProgress) { pendingProgress = null; }
     loadAnalysis();
   }
   function togglePlay() {
@@ -1607,7 +1608,8 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
     if (eng.kit[key]) { return Promise.resolve(eng.kit[key]); }
     if (eng.kitWait[key]) { return eng.kitWait[key]; }
     if (!actx) { actx = new (window.AudioContext || window.webkitAudioContext)(); }
-    eng.kitWait[key] = fetch("/kit/" + drum + "/" + n + ".wav")
+    var where = KIT_FILES[drum];
+    eng.kitWait[key] = fetch("drumnbasskit/" + encodeURIComponent(where[0]) + "/" + encodeURIComponent(where[1] + " " + n) + ".wav")
       .then(function (r) { if (!r.ok) { throw new Error(); } return r.arrayBuffer(); })
       .then(function (bytes) { return actx.decodeAudioData(bytes); })
       .then(function (buf) {
@@ -1622,18 +1624,15 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
     return eng.kitWait[key];
   }
   /* How many samples of each drum the drumnbasskit folder holds: sets how far the sample sliders go. */
+  var KIT_FILES = {};
   function loadKitList() {
-    api("/api/kit").then(function (res) {
-      eng.kitCount = res.data.counts || {};
+    fetch("drumnbasskit/index.json").then(function (r) { if (!r.ok) { throw new Error(); } return r.json(); }).then(function (list) {
+      KIT_FILES = list.files; eng.kitCount = list.counts || {};
       SND.DRUMS.forEach(function (c) {
         Object.keys(DRUM_PICK).forEach(function (d) { if (DRUM_PICK[d] === c[0]) { c[3] = Math.max(1, eng.kitCount[d] || 1); } });
       });
-      if (!res.data.ok) { log("Added drums: no samples found in the drumnbasskit folder.", true); }
       if (eng.open === "DRUMS") { paintSound(); }
-    }).catch(function () {                                 // a server from before the added drums existed answers "not found"
-      log("Added drums cannot load their samples: the server window is running an older version. " +
-          "Close the black window and run start.bat again.", true);
-    });
+    }).catch(function () { log("Added drums: the sample list (drumnbasskit/index.json) could not be loaded.", true); });
   }
   function regenBar() {
     var b = eng.edl && eng.edl.bars[eng.sel];
@@ -2322,7 +2321,8 @@ input[type=range]:hover::-webkit-slider-thumb { background: var(--hi); outline: 
       var p = JSON.parse(text);
       if (!p || p.kind !== "progress" || !p.edl || !p.edl.bars) { throw new Error("bad"); }
       if (!cur || cur.meta.id !== p.video) {
-        log("This progress is for \"" + p.title + "\". Open that video file first (drop it here), then load the progress again.", true);
+        pendingProgress = p;
+        log("This progress is for \"" + p.title + "\". Now drop that video file here (or press Open) and it will be put back.");
         return;
       }
       pendingProgress = p;
